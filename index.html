@@ -374,7 +374,7 @@ h1{font-size:19px;font-weight:600}
 
 <script>
 /* ===================== גרסת האפליקציה (לבדיקת עדכונים אוטומטית) ===================== */
-const APP_VERSION = '2026-11-04-120';
+const APP_VERSION = '2026-11-24-122';
 
 /* ===================== הגדרות חיבור ===================== */
 const SUPABASE_URL = 'https://zcklavyanuqjjvuzemvy.supabase.co';
@@ -1678,6 +1678,7 @@ function renderMaRequests(myId){
       </div>
       <div class="ma-card-region" style="margin-top:6px">${v.from_date}${v.from_date!==v.to_date?' עד '+v.to_date:''}</div>
       ${v.note?`<div class="ma-card-partner">${v.note}</div>`:''}
+      ${canWorkerCancelVacation(v)?`<div style="margin-top:10px">${cancelVacBtnHtml(v,'btn btn-danger')}</div>`:''}
     </div>`).join('');
 
   const body = vacCards || `<div class="ma-empty">אין לך בקשות עדיין</div>`;
@@ -3183,6 +3184,94 @@ async function pickConstraintStatus(status){
   render();
 }
 
+/* ---------- ביטול חופשה על ידי העובד ---------- */
+function vacAddDays(ds, n){
+  const d = new Date(ds+'T00:00:00'); d.setDate(d.getDate()+n); return dateStr(d);
+}
+function canWorkerCancelVacation(v){
+  if(editMode) return false; // המנהל משתמש בכפתורים שלו
+  const myId = getCurrentWorkerId();
+  if(!myId || v.worker_id!==myId) return false;
+  if(v.req_type==='sick' || v.status==='rejected') return false;
+  return v.to_date >= dateStr(getTrustedNow());
+}
+function cancelVacBtnHtml(v, cls){
+  return canWorkerCancelVacation(v) ? `<button class="${cls||'btn btn-sm btn-danger'}" onclick="openCancelVacation('${v.id}')">${v.status==='pending'?'משוך בקשה':'בטל חופשה'}</button>` : '';
+}
+function openCancelVacation(id){
+  const v = vacationRequests.find(x=>x.id===id);
+  if(!v || !canWorkerCancelVacation(v)) return;
+  const today = dateStr(getTrustedNow());
+  const first = v.from_date > today ? v.from_date : today;
+  const multi = first !== v.to_date;
+  document.getElementById('popup-title').textContent = v.status==='pending' ? 'משיכת בקשת חופשה' : 'ביטול חופשה';
+  document.getElementById('popup-opts').innerHTML = `
+    <div style="font-size:13px;margin-bottom:10px">החופשה שלך: <b>${v.from_date}${v.from_date!==v.to_date?' עד '+v.to_date:''}</b></div>
+    ${v.status==='pending' ? `<div style="font-size:12px;color:var(--muted);margin-bottom:10px">הבקשה עדיין לא אושרה. משיכה תמחק אותה.</div>` :
+      multi ? `<div style="font-size:12px;color:var(--muted);margin-bottom:6px">בחר אילו ימים לבטל (אפשר יום אחד או את כולם):</div>
+      <div class="field"><label>מתאריך</label><input type="date" id="cv-from" value="${first}" min="${first}" max="${v.to_date}" style="width:100%"></div>
+      <div class="field" style="margin-top:8px"><label>עד תאריך</label><input type="date" id="cv-to" value="${v.to_date}" min="${first}" max="${v.to_date}" style="width:100%"></div>` :
+      `<div style="font-size:12px;color:var(--muted);margin-bottom:10px">היום הזה יבוטל, והמנהל יקבל על כך הודעה.</div>
+      <input type="hidden" id="cv-from" value="${first}"><input type="hidden" id="cv-to" value="${v.to_date}">`}
+    <button class="btn btn-danger" style="width:100%;margin-top:12px" onclick="confirmCancelVacation('${v.id}')">${v.status==='pending'?'משוך את הבקשה':'כן, בטל את החופשה'}</button>
+    <button class="btn" style="width:100%;margin-top:6px" onclick="closePopup()">חזרה</button>`;
+  document.getElementById('popup-overlay').classList.add('show');
+}
+async function confirmCancelVacation(id){
+  const v = vacationRequests.find(x=>x.id===id);
+  if(!v || !canWorkerCancelVacation(v)){ closePopup(); return; }
+  const wasApproved = v.status==='approved';
+  const today = dateStr(getTrustedNow());
+  const first = v.from_date > today ? v.from_date : today;
+  const fEl = document.getElementById('cv-from'), tEl = document.getElementById('cv-to');
+  let cf = wasApproved && fEl ? fEl.value : v.from_date;
+  let ct = wasApproved && tEl ? tEl.value : v.to_date;
+  if(!wasApproved){ cf = v.from_date; ct = v.to_date; }
+  if(!cf || !ct || cf>ct || (wasApproved && (cf<first || ct>v.to_date))){ alert('התאריכים לביטול לא תקינים. אפשר לבטל רק ימים עתידיים מתוך החופשה.'); return; }
+  const before = cf > v.from_date ? {from_date:v.from_date, to_date:vacAddDays(cf,-1)} : null;
+  const after = ct < v.to_date ? {from_date:vacAddDays(ct,1), to_date:v.to_date} : null;
+  const orig = {from_date:v.from_date, to_date:v.to_date};
+  try{
+    if(!before && !after){
+      const {error} = await sb.from('vacation_requests').delete().eq('id', id);
+      if(error) throw error;
+      vacationRequests = vacationRequests.filter(x=>x.id!==id);
+    } else {
+      const keep = before || after;
+      const {error} = await sb.from('vacation_requests').update(keep).eq('id', id);
+      if(error) throw error;
+      v.from_date = keep.from_date; v.to_date = keep.to_date;
+      if(before && after){
+        const {data, error:e2} = await sb.from('vacation_requests').insert({worker_id:v.worker_id, from_date:after.from_date, to_date:after.to_date, note:v.note||'', status:v.status, req_type:v.req_type||'vacation', created_at:v.created_at, decided_at:v.decided_at||null}).select();
+        if(e2){
+          await sb.from('vacation_requests').update(orig).eq('id', id); // מחזירים למצב המקורי
+          v.from_date = orig.from_date; v.to_date = orig.to_date;
+          throw e2;
+        }
+        if(data) vacationRequests.push(data[0]);
+      }
+    }
+  }catch(e){
+    console.error('cancel vacation failed', e);
+    alert('הביטול לא נשמר. נסה שוב, ואם זה חוזר - פנה למנהל.');
+    return;
+  }
+  closePopup();
+  if(wasApproved){
+    const fmt = d=>`${d.slice(8,10)}/${d.slice(5,7)}/${d.slice(0,4)}`;
+    const wName = workerName(v.worker_id) || '';
+    const range = cf===ct ? fmt(cf) : `${fmt(cf)} עד ${fmt(ct)}`;
+    try{
+      await emailjs.send(EMAILJS_SERVICE_ID, EMAILJS_TEMPLATE_RESPONSE, {
+        subject: `בוטלה חופשה מאושרת — ${wName}`,
+        message: `<h2 style="color:#A32D2D;">${wName} ביטל/ה חופשה מאושרת</h2><p>התאריכים שבוטלו: <strong>${range}</strong></p><p>חופשה מקורית: ${fmt(orig.from_date)} עד ${fmt(orig.to_date)}</p><p>העובד/ת זמין/ה לשיבוץ בימים האלה.</p>`,
+        worker_email: MANAGER_EMAIL
+      });
+    }catch(e){ console.error('cancel email failed', e); }
+  }
+  render();
+}
+
 /* ---------- בקשות חופשה ---------- */
 function renderVacations(){
   const activeWorkers = workers.filter(w=>w.active);
@@ -3232,7 +3321,7 @@ function renderVacations(){
 
   html += `<h3 style="font-size:13px;margin:16px 0 8px">${canSeePending?'כל הבקשות':'חופשות מאושרות'}</h3>`;
   const rest = [...vacationRequests]
-    .filter(v=> canSeePending || v.status==='approved')
+    .filter(v=> canSeePending || v.status==='approved' || (myWorkerId && v.worker_id===myWorkerId && v.status==='pending'))
     .sort((a,b)=>b.created_at.localeCompare(a.created_at));
   if(!rest.length) html += `<div class="empty-msg">${canSeePending?'אין בקשות עדיין':'אין עדיין חופשות מאושרות'}</div>`;
   rest.forEach(v=>{
@@ -3244,6 +3333,7 @@ function renderVacations(){
       <div style="display:flex;gap:6px;align-items:center">
         ${v.req_type==='sick'?'<span class="vac-status sicktype">🤒 מחלה</span>':''}
         <span class="vac-status ${v.status}">${v.status==='approved'?'מאושר':v.status==='rejected'?'נדחה':'ממתין'}</span>
+        ${cancelVacBtnHtml(v)}
         ${editMode?`
           <button class="btn btn-sm" onclick="editVacationDates('${v.id}')">ערוך תאריכים</button>
           ${v.status!=='approved'?`<button class="btn btn-sm btn-primary" onclick="setVacStatus('${v.id}','approved')">אשר</button>`:''}
