@@ -374,7 +374,7 @@ h1{font-size:19px;font-weight:600}
 
 <script>
 /* ===================== גרסת האפליקציה (לבדיקת עדכונים אוטומטית) ===================== */
-const APP_VERSION = '2026-11-24-122';
+const APP_VERSION = '2026-12-18-124';
 
 /* ===================== הגדרות חיבור ===================== */
 const SUPABASE_URL = 'https://zcklavyanuqjjvuzemvy.supabase.co';
@@ -737,6 +737,9 @@ function getApprovedVacationersForWeek(weekStartDateStr){
     .sort((a,b)=>a.from_date.localeCompare(b.from_date));
 }
 let accessRole = localStorage.getItem('access_role') || 'full';
+// 'scheduler' = משבצת (גל): עורכת ומפרסמת כמו מנהל, אבל בלי גיבוי, ניהול עובדים/מפיקים, דוחות כספיים, יומן טופליין וימי פרילנסרים
+const SCHEDULER_ACCESS_EMAILS = []; // כרגע כבוי. להפעלה: ['galv@kan.org.il']
+function isStaffAdmin(){ return accessRole==='manager' || accessRole==='scheduler'; }
 let constraintsWeekOffset = 1;
 let selectedMyShiftsWorker = '';
 let selectedVacationWorker = '';
@@ -801,7 +804,7 @@ async function loadWeek(){
   setSync(true,'טוען...');
   try{
     // עובדים שגולשים אחורה לא יוצרים שורות ריקות בשבועות ישנים
-    if(!(weekStart < dateStr(getWeekStart(0)) && accessRole!=='manager' && !editMode)) await ensureWeekInitialized();
+    if(!(weekStart < dateStr(getWeekStart(0)) && !isStaffAdmin() && !editMode)) await ensureWeekInitialized();
     await refreshAll();
     setSync(true,'מסונכרן ✓');
   }catch(e){
@@ -1017,7 +1020,7 @@ async function ensureOncallInitialized(){
 /* ===================== מצב עריכה ===================== */
 function toggleEdit(){
   if(!editMode){
-    if(accessRole!=='manager'){
+    if(!isStaffAdmin()){
       const pw = prompt('סיסמת מנהל:');
       if(pw !== ADMIN_PASSWORD){ if(pw!==null) alert('סיסמה שגויה'); return; }
     }
@@ -1027,9 +1030,10 @@ function toggleEdit(){
   }
   document.getElementById('edit-toggle').textContent = editMode ? '🔓 מצב עריכה פעיל' : '🔒 ערוך';
   document.getElementById('edit-toggle').className = editMode ? 'btn badge-editmode' : 'btn';
-  document.getElementById('stats-btn').style.display = editMode ? '' : 'none';
-  document.getElementById('shoot-report-btn').style.display = editMode ? '' : 'none';
-  document.getElementById('tchange-report-btn').style.display = editMode ? '' : 'none';
+  const showReports = editMode && accessRole!=='scheduler';
+  document.getElementById('stats-btn').style.display = showReports ? '' : 'none';
+  document.getElementById('shoot-report-btn').style.display = showReports ? '' : 'none';
+  document.getElementById('tchange-report-btn').style.display = showReports ? '' : 'none';
   document.getElementById('screenshot-btn').style.display = editMode ? '' : 'none';
   document.getElementById('import-duty-btn').style.display = editMode ? '' : 'none';
   updatePublishBtn();
@@ -1080,6 +1084,7 @@ function buildTabs(){
         : TABS.filter(t=> ['fullschedule','calendar'].includes(t.kind)))
     : TABS.filter(t=> {
         if(t.kind==='topline_log' || t.kind==='freelance_log') return accessRole==='manager';
+        if(accessRole==='scheduler' && (t.kind==='workers' || t.kind==='producers')) return false;
         return (t.kind!=='workers' && t.kind!=='overview' && t.kind!=='producers') || editMode;
       });
   el.innerHTML = visibleTabs.map(t=>`<button class="tab ${t.id===activeTab?'active':''}" onclick="switchTab('${t.id}')">${t.label}</button>`).join('');
@@ -1106,11 +1111,11 @@ function render(){
 
   const el = document.getElementById('content');
   const excelBtn = document.getElementById('excel-export-btn');
-  if(excelBtn) excelBtn.style.display = (accessRole==='manager' || editMode) ? '' : 'none';
+  if(excelBtn) excelBtn.style.display = (isStaffAdmin() || editMode) ? '' : 'none';
   const backupBtn = document.getElementById('backup-export-btn');
   if(backupBtn) backupBtn.style.display = (accessRole==='manager' && editMode) ? '' : 'none';
   const editBtn = document.getElementById('edit-toggle');
-  if(editBtn) editBtn.style.display = (accessRole==='manager' || editMode) ? '' : 'none';
+  if(editBtn) editBtn.style.display = (isStaffAdmin() || editMode) ? '' : 'none';
   const prevScrollY = window.scrollY;
   const prevInnerScrolls = Array.from(el.querySelectorAll('.table-scroll')).map(e=>e.scrollTop);
 
@@ -1465,6 +1470,7 @@ function renderMobileApp(){
   let screenHtml = '';
   if(mobileAppTab==='home') screenHtml = renderMaHome(myId);
   else if(mobileAppTab==='team') screenHtml = renderMaTeam();
+  else if(mobileAppTab==='fulltable') screenHtml = renderMaFullTable();
   else if(mobileAppTab==='duty') screenHtml = renderMaDuty();
   else if(mobileAppTab==='requests') screenHtml = renderMaRequests(myId);
   else if(mobileAppTab==='vacations') screenHtml = renderMaVacations();
@@ -1479,7 +1485,7 @@ function renderMaBottomNav(){
     {id:'vacations', icon:'📅', label:'חופשות'}
   ];
   return `<div class="ma-bottomnav">${items.map(it=>`
-    <div class="ma-navbtn ${mobileAppTab===it.id?'active':''}" onclick="mobileAppTab='${it.id}';render()">
+    <div class="ma-navbtn ${(mobileAppTab===it.id || (it.id==='team' && mobileAppTab==='fulltable'))?'active':''}" onclick="mobileAppTab='${it.id}';render()">
       <span class="ma-navicon">${it.icon}</span>${it.label}
     </div>`).join('')}</div>`;
 }
@@ -1638,8 +1644,25 @@ function renderMaTeam(){
   </div>
   <div style="padding:0 4px">
     ${maWeekNavHtml()}
+    <button class="btn" style="width:100%;margin:0 0 10px" onclick="mobileAppTab='fulltable';render()">📋 הצג את כל הסידור כטבלה</button>
     <div class="ma-daypills">${dayPills}</div>
     ${body}
+  </div>`;
+}
+// הטבלה המלאה של השבוע (כמו במחשב, כולל טופליין ומבצעים) - לקריאה בלבד, בתוך אפליקציית הנייד
+function renderMaFullTable(){
+  const header = `<div class="ma-header" style="border-radius:0 0 18px 18px;padding:16px 16px 14px">
+      <div class="ma-greeting" style="font-size:18px">הסידור המלא</div>
+      <div class="ma-subdate">${fmtWeekLabel(getWeekStart(weekOffset))}</div>
+    </div>`;
+  const backBtn = `<button class="btn" style="width:100%;margin:0 0 10px" onclick="mobileAppTab='team';render()">👥 חזרה לתצוגת הצוות</button>`;
+  if(!weekPublished){
+    return `${header}<div style="padding:0 4px">${maWeekNavHtml()}${backBtn}<div class="ma-empty">📋 הסידור לשבוע זה עדיין בהכנה ויפורסם בקרוב.</div></div>`;
+  }
+  return `${header}<div style="padding:0 4px">
+    ${maWeekNavHtml()}
+    ${backBtn}
+    ${renderDesktopTable(buildSections())}
   </div>`;
 }
 function renderMaRequests(myId){
@@ -1983,7 +2006,7 @@ function renderMobileDays(sections){
 let showFullScheduleMobile = false;
 function renderMasterTable(){
   const sunday = getWeekStart(weekOffset);
-  const canSeeDraft = editMode || accessRole==='manager';
+  const canSeeDraft = editMode || isStaffAdmin();
   if(!weekPublished && !canSeeDraft){
     return `<div class="sub" style="margin-bottom:10px">שבוע: ${fmtWeekLabel(sunday)}</div>
     <div class="empty-msg" style="padding:40px 16px;font-size:14px">📋 הסידור לשבוע זה עדיין בהכנה ויפורסם בקרוב.</div>`;
@@ -3036,7 +3059,7 @@ function renderConstraints(){
   }
   html += `<div class="sub" style="margin-bottom:10px">כל עובד בוחר את שמו ומסמן סטטוס לכל יום בשבוע שנבחר למעלה. אפשר לנווט קדימה למספר שבועות ולמלא מראש.</div>`;
   html += vacationBannerHtml;
-  const windowOpen = accessRole==='manager' || editMode || isConstraintsWindowOpenForWeek(dateStr(nextSunday));
+  const windowOpen = isStaffAdmin() || editMode || isConstraintsWindowOpenForWeek(dateStr(nextSunday));
   if(!windowOpen){
     html += `<div style="background:var(--red-bg);color:var(--red);border-radius:8px;padding:10px 14px;margin-bottom:14px;font-size:13px">🔒 ההגשה לשבוע הזה ננעלה (המועד היה עד יום חמישי 11:00). אפשר לצפות בלבד, ולסמן עבור שבועות מאוחרים יותר.</div>`;
   }
@@ -3146,7 +3169,7 @@ function openConstraintPopup(day){
 }
 async function pickConstraintStatus(status){
   const nextWeekStart = dateStr(getWeekStart(constraintsWeekOffset));
-  if(accessRole!=='manager' && !editMode && !isConstraintsWindowOpenForWeek(nextWeekStart)){
+  if(!isStaffAdmin() && !editMode && !isConstraintsWindowOpenForWeek(nextWeekStart)){
     alert('ההגשה לשבוע הזה כבר ננעלה (המועד היה עד יום חמישי 11:00).');
     closePopup();
     return;
@@ -3297,7 +3320,7 @@ function renderVacations(){
   </div>`;
 
   const pending = vacationRequests.filter(v=>v.status==='pending');
-  const canSeePending = editMode || accessRole==='manager';
+  const canSeePending = editMode || isStaffAdmin();
   if(canSeePending && pending.length){
     html += `<h3 style="font-size:13px;margin-bottom:8px">בקשות ממתינות לאישור${editMode?'':' (להזנת סיסמה לאישור/דחייה - היכנס למצב עריכה)'}</h3>`;
     pending.forEach(v=>{
@@ -4093,6 +4116,16 @@ async function checkTeamAccess(){
       localStorage.setItem('access_role', 'manager');
       accessRole = 'manager';
     }
+    // הרשאת משבצת חייבת להתאים לרשימה: מי שנשמר כמשבצת ואינו ברשימה, או מי שברשימה ועוד לא נכנס כמשבצת - נכנס מחדש (עם הקוד האישי)
+    const isSchedulerEmail = SCHEDULER_ACCESS_EMAILS.includes(savedEmail);
+    const savedRole = localStorage.getItem('access_role');
+    if((isSchedulerEmail && savedRole!=='scheduler') || (!isSchedulerEmail && savedRole==='scheduler')){
+      localStorage.removeItem('team_access_granted');
+      localStorage.removeItem('access_role');
+      accessRole = 'full';
+      document.getElementById('access-code-input').focus();
+      return;
+    }
     document.getElementById('access-gate').style.display = 'none';
     document.getElementById('app-wrap').style.display = '';
     loadWeek();
@@ -4123,6 +4156,15 @@ async function submitTeamAccessEmail(){
       const match = (data||[]).find(w=>w.active && w.email && w.email.toLowerCase()===val);
       if(match){ allowed = true; role = 'producer'; personalCode = match.personal_code || null; }
     }catch(e){ console.error('viewer access check failed', e); }
+  }
+  if(allowed && role!=='manager' && SCHEDULER_ACCESS_EMAILS.includes(val)){
+    // משבצת: חייבת קוד אישי (נקבע בלשונית ניהול מפיקים), כדי שלא ייכנסו רק עם מייל
+    if(!personalCode){
+      document.getElementById('access-error').textContent = 'לכניסה כמשבצת נדרש קוד אישי. פנה למנהל.';
+      document.getElementById('access-error').style.display = 'block';
+      return;
+    }
+    role = 'scheduler';
   }
   if(!allowed){
     document.getElementById('access-error').textContent = 'המייל לא מזוהה. פנה למנהל.';
